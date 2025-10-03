@@ -1,0 +1,237 @@
+---
+title: "STATS 369 Assignment 3"
+author: "Lin Lin"
+date: '`r Sys.Date()`'
+output: html_document
+---
+
+```{r setup, include=FALSE, warning = FALSE, message = FALSE, error = FALSE, echo = TRUE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(tidyverse)
+library(rpart)
+library(dplyr)
+```
+
+# Task 1 Produce training and test datasets
+
+```{r}
+#1a 
+set.seed(829)
+
+# 1b
+# Load spam data set
+spam <- load('spam.rda')
+
+# Create data frame
+data_frame <- data.frame(df$is_spam, wordmatrix)
+
+# 1c
+# Create spam indices for training data and test data
+spam_idx <- which(data_frame$df.is_spam == 1)
+train_spam_idx <- sample(spam_idx, size = floor(0.8 * length(spam_idx)), replace = FALSE)
+test_spam_idx <- setdiff(spam_idx, train_spam_idx)
+
+# Create ham indices for training data and test data
+ham_idx <- which(data_frame$df.is_spam == 0)
+train_ham_idx <- sample(ham_idx, size = floor(0.8 * length(ham_idx)), replace = FALSE)
+test_ham_idx <- setdiff(ham_idx, train_ham_idx)
+
+# Combine training and test indices
+train_idx <- c(train_spam_idx, train_ham_idx)
+test_idx <- c(test_spam_idx, test_ham_idx)
+
+# Create training and test data frames
+train.df <- data_frame[train_idx, ]
+test.df <- data_frame[test_idx, ]
+
+```
+
+
+# Task 2 Build a decision tree
+
+### a.
+```{r}
+set.seed(829)
+
+# Fit the decision tree
+tree <- rpart(df.is_spam ~ ., data = train.df, method = 'class')
+plot(tree)
+
+# Check CV error and xstd
+printcp(tree)
+
+# Calculate the 1-SE threshold
+threshold <- min(tree$cptable[,"xerror"]) + tree$cptable[which.min(tree$cptable[,"xerror"]),"xstd"]
+
+# Find the trees that xerror smaller than threshold and find the cp with smallest nsplit
+cp_1se <- max(tree$cptable[tree$cptable[,"xerror"] <= threshold, "CP"])
+
+# Pruning tree
+tree_pruned <- rpart(df.is_spam ~ ., data = train.df, method = 'class', control = rpart.control(cp = cp_1se))
+```
+
+**Justification:**
+
+1. First I fitted a classification tree by using training data.
+
+2. Identifying the subtree that has the smallest cross-validated error from cp table.
+
+3. To this minimum error, add one standard error to create a 1-SE threshold. 
+
+4. Among the subtrees that have an xerror below this threshold and select the simplest one (one with smallest nsplit or one with largest cp).
+
+5. Finally pruning the tree.
+
+After pruning tree, we could find a simpler tree model that performs nearly as well as a more complex one, without a significant loss in performance.
+
+### b.
+
+```{r}
+# Plot pruned tree
+plot(tree_pruned)
+```
+
+**Comments:**
+
+The shape of the tree shows that left skewness and the majority of the splits in the tree lead to the left child node. This might indicate that the tree arise from imbalanced data. In this case we have ham message much more than spam messages.
+
+### c.
+
+```{r}
+# 2c
+set.seed(829)
+# Use pruned tree model created in training data and predict for test data
+pred_test <- predict(tree_pruned, test.df, type = 'class')
+
+# Confusion matrix
+confusion_matrix <- with(test.df, table(actual = df.is_spam, predicted = pred_test))
+confusion_matrix
+
+# Calculate mis-classification rate
+misclassification_rate <- 1 - sum(diag(confusion_matrix)) / sum(confusion_matrix)
+misclassification_rate
+```
+
+
+# Task 3 Build more decision trees
+
+### a.
+
+```{r}
+set.seed(829)
+# Create train2.df by random sample of train.df with replacement
+train2.df <- train.df[sample(nrow(train.df), replace = TRUE),]
+```
+
+### b.
+
+```{r}
+set.seed(829)
+
+# Build a decision tree using train2.df with cp=0.0001
+tree2 <- rpart(df.is_spam ~ ., data = train2.df, method = 'class', cp = 0.0001)
+
+# Make predictions on test.df
+pred_test2 <- predict(tree2, test.df, type = 'class')
+
+```
+
+### c.
+
+```{r}
+set.seed(829)
+# Initialize a data frame to store the probability predictions
+prob_predictions <- data.frame(matrix(nrow = nrow(test.df), ncol = 50))
+
+# Repeat the 3a and 3b 50 times
+for (i in 1:50) {
+  # Randomly sample with replacement to create train2.df
+  train2.df <- train.df[sample(nrow(train.df), replace = TRUE), ]
+  # Build a decision tree using train2.df with cp=0.0001
+  tree_model <- rpart(df.is_spam ~ ., data = train2.df, method = "class", cp = 0.0001)
+  # Make probability predictions on test.df
+  predictions <- predict(tree_model, test.df, type = "prob")
+  # Store the probability into matrix
+  prob_predictions[,i] <- predictions[,2]
+}
+
+```
+
+
+### d.
+
+```{r}
+set.seed(829)
+# Calculate the average prediction for each observation
+avg_predictions <- rowMeans(prob_predictions)
+
+# Convert average probabilities to class predictions
+predicted_classes <- ifelse(avg_predictions > 0.5, 1, 0)
+
+# Create confusion matrix
+conf_matrix <- table(test.df$df.is_spam, predicted_classes)
+conf_matrix
+# Calculate the mis-classification rate
+misclassification_rate2 <- 1 - sum(diag(conf_matrix)) / sum(conf_matrix)
+misclassification_rate2
+```
+
+
+# Task 4
+
+### a. 
+
+**Comments:**
+
+1. The model from task 2 is a single tree model. It might suffer from high variance which over fitted the training data and leading to poor test data performance. By pruning the tree, it could preventing over fit and increase generalization ability on test data. 
+
+2. In task 3, we've created 50 trees on bootstrap samples and these trees are grown deep without pruning. Averaging these trees could reduce model's variance and improve accuracy.
+
+3. For confusion matrix, we can see that the bagged trees model from task 3 resulted in one fewer false positive (17 compared to 21) and significantly fewer false negatives (29 compared to 43) than the single tree model from task 2. This demonstrates that the task 3 method was better at identifying both spam and ham emails.
+
+4. We also can see that the misclassification rate of the bagged trees (Task 3) is approximately 4.12%, which is lower than the 5.73% from the single tree (Task 2). This indicates that the method provided by bagging improved the model's accuracy.
+
+### b.
+
+**Answer:**
+
+I think the spam/ham accuracy likely to be higher with this data set than in real life by following reasons:
+
+```{r}
+# Calculate the percentage of spam and ham messages of total collection
+spam <- sum(df$is_spam == TRUE)
+percentage_spam <- round((spam / nrow(df)) * 100,2)
+
+ham <- sum(df$is_spam == FALSE)
+percentage_ham <- round((ham / nrow(df)) * 100,2)
+```
+
+1. We can see that in this data set the proportion of spam to ham messages is `r percentage_spam`% and `r percentage_ham` respectively. In real world, it's common to have a much lager number of ham messages compare to spams. Therefore, it could result in the model performing better on the data set but having a poor performance in real world scenarios.
+
+2. The data set contain messages from a variety of sources, including a UK forum, a corpus from the National University of Singapore, a PhD thesis, and another SMS Spam Corpus. Although this diversity can make the data set more comprehensive, but each source might come with its biases, for example, 'The messages largely originate from Singaporeans' typically a regional bias. This might misleading the true value of real-world spam and ham messages.
+
+3. Some spam messages in the data set were manually extracted from the Grumbletext website, and these spam messages were not reported. This means the messages already been classified to spam text whereas in real life, spam messages might not be notified easily.
+
+4. This data set has no missing values, which is an ideal scenario but might not be the case in real-world data. Real world data might often comes with missing values.
+
+5. The time of collection isn't specified. If the messages are old, they might not accurately represent current spamming techniques or common texting behaviors. 
+
+In summary, while the data set provides a diverse set of messages for training, there are some factors that could lead to the model's performance on this data set being different from its real-world performance. The model might show a higher accuracy on this data set being provided due to its cleanliness, diversity etc. However, in real life, scenarios could vary a lot and our model need to be adjusted to fit the unseen data.
+
+### c.
+
+1. The raw messages contain the languages and phrases that might be specific to certain region or culture. For example, 'What you doing?' (English). This suggests that the classifier might not be very generalized for different linguistic background or culture (eg. Chinese or Japanese). Hence, its performance among text users with different linguistic or cultural backgrounds might different.
+
+2. The presence of phone numbers, reward amounts, and other specific details in spam messages might make them easier to classify. However, in the real world, spammers might use more advanced techniques, and relying single patterns might reduce generalisability.
+
+3. These messages vary in length and structure, ranging from short messages to longer ones. A classifier trained on this data set should be capable of handling messages of different lengths and structures, which is important for generalizing to different types of text users.
+
+Overall, while the classifier might be effective for the specific characteristics present in this data set, its generalisability to broader or different populations of text users may be limited. To improve its applicability, the model would benefit from training on a more diverse set of messages that capture a wider range of linguistic, cultural or text format.
+
+
+
+
+
+
+
